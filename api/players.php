@@ -1,5 +1,7 @@
 <?php
 
+session_start();
+
 require_once __DIR__ . '/../config/database.php';
 
 header('Content-Type: application/json; charset=utf-8');
@@ -40,6 +42,40 @@ try {
     $idParam = isset($_GET['id']) ? (string) $_GET['id'] : null;
 
     if ($method === 'GET') {
+        $action = isset($_GET['action']) ? trim((string) $_GET['action']) : '';
+
+        if ($action === 'me') {
+            $sessionPlayerId = isset($_SESSION['player_id']) ? (int) $_SESSION['player_id'] : 0;
+            if ($sessionPlayerId <= 0) {
+                jsonResponse(200, [
+                    'ok' => true,
+                    'authenticated' => false,
+                    'data' => null,
+                ]);
+            }
+
+            $stmt = $pdo->prepare(
+                'SELECT id, nickname, email, wins, losses, created_at FROM players WHERE id = :id'
+            );
+            $stmt->execute([':id' => $sessionPlayerId]);
+            $player = $stmt->fetch();
+
+            if (!$player) {
+                $_SESSION = [];
+                jsonResponse(200, [
+                    'ok' => true,
+                    'authenticated' => false,
+                    'data' => null,
+                ]);
+            }
+
+            jsonResponse(200, [
+                'ok' => true,
+                'authenticated' => true,
+                'data' => $player,
+            ]);
+        }
+
         if ($idParam !== null) {
             $id = parseValidId($idParam);
             if ($id === null) {
@@ -69,7 +105,7 @@ try {
         }
 
         $stmt = $pdo->query(
-            'SELECT id, nickname, email, wins, losses, created_at FROM players ORDER BY id DESC'
+            'SELECT id, nickname, email, wins, losses, created_at FROM players ORDER BY wins DESC, id DESC'
         );
         $players = $stmt->fetchAll();
 
@@ -81,56 +117,111 @@ try {
 
     if ($method === 'POST') {
         $input = readJsonOrFormInput();
-        $nickname = trim((string) ($input['nickname'] ?? ''));
+        $action = strtolower(trim((string) ($input['action'] ?? $_GET['action'] ?? 'register')));
         $email = strtolower(trim((string) ($input['email'] ?? '')));
+        $password = (string) ($input['password'] ?? '');
+        $nickname = trim((string) ($input['nickname'] ?? ''));
 
-        if ($nickname === '' || $email === '') {
-            jsonResponse(400, [
-                'ok' => false,
-                'error' => 'Os campos nickname e email são obrigatórios.',
+        if ($action === 'logout') {
+            $_SESSION = [];
+            if (ini_get('session.use_cookies')) {
+                $params = session_get_cookie_params();
+                setcookie(
+                    session_name(),
+                    '',
+                    time() - 42000,
+                    $params['path'],
+                    $params['domain'],
+                    $params['secure'],
+                    $params['httponly']
+                );
+            }
+            session_destroy();
+
+            jsonResponse(200, [
+                'ok' => true,
+                'logged_in' => false,
             ]);
         }
 
-        if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        if ($email === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
             jsonResponse(422, [
                 'ok' => false,
                 'error' => 'Informe um e-mail válido.',
             ]);
         }
 
-        // Se já existe jogador com esse e-mail, faz login/atualiza nickname e retorna perfil completo
-        $findStmt = $pdo->prepare(
-            'SELECT id, nickname, email, wins, losses, created_at FROM players WHERE LOWER(email) = :email'
-        );
-        $findStmt->execute([':email' => $email]);
-        $existing = $findStmt->fetch();
-
-        if ($existing) {
-            $updStmt = $pdo->prepare(
-                'UPDATE players SET nickname = :nickname WHERE id = :id RETURNING id, nickname, email, wins, losses, created_at'
-            );
-            $updStmt->execute([
-                ':nickname' => $nickname,
-                ':id' => $existing['id'],
+        if ($password === '') {
+            jsonResponse(422, [
+                'ok' => false,
+                'error' => 'A senha é obrigatória.',
             ]);
-            $loggedPlayer = $updStmt->fetch();
+        }
+
+        if ($action === 'login') {
+            $findStmt = $pdo->prepare(
+                'SELECT id, nickname, email, password_hash, wins, losses, created_at FROM players WHERE LOWER(email) = :email'
+            );
+            $findStmt->execute([':email' => $email]);
+            $player = $findStmt->fetch();
+
+            if (!$player || empty($player['password_hash']) || !password_verify($password, (string) $player['password_hash'])) {
+                jsonResponse(401, [
+                    'ok' => false,
+                    'error' => 'E-mail ou senha inválidos.',
+                ]);
+            }
+
+            session_regenerate_id(true);
+            $_SESSION['player_id'] = (int) $player['id'];
+            unset($player['password_hash']);
 
             jsonResponse(200, [
                 'ok' => true,
                 'logged_in' => true,
-                'data' => $loggedPlayer,
+                'data' => $player,
             ]);
         }
 
+        if ($nickname === '') {
+            jsonResponse(422, [
+                'ok' => false,
+                'error' => 'O campo nickname é obrigatório para criar conta.',
+            ]);
+        }
+
+        if (mb_strlen($password) < 6) {
+            jsonResponse(422, [
+                'ok' => false,
+                'error' => 'A senha deve ter pelo menos 6 caracteres.',
+            ]);
+        }
+
+        $checkStmt = $pdo->prepare(
+            'SELECT id FROM players WHERE LOWER(email) = :email'
+        );
+        $checkStmt->execute([':email' => $email]);
+        if ($checkStmt->fetch()) {
+            jsonResponse(409, [
+                'ok' => false,
+                'error' => 'Este e-mail já possui conta. Use a aba Entrar.',
+            ]);
+        }
+
+        $passwordHash = password_hash($password, PASSWORD_DEFAULT);
+
         $stmt = $pdo->prepare(
-            'INSERT INTO players (nickname, email) VALUES (:nickname, :email) RETURNING id, nickname, email, wins, losses, created_at'
+            'INSERT INTO players (nickname, email, password_hash) VALUES (:nickname, :email, :password_hash) RETURNING id, nickname, email, wins, losses, created_at'
         );
         $stmt->execute([
             ':nickname' => $nickname,
             ':email' => $email,
+            ':password_hash' => $passwordHash,
         ]);
 
         $created = $stmt->fetch();
+        session_regenerate_id(true);
+        $_SESSION['player_id'] = (int) $created['id'];
 
         jsonResponse(201, [
             'ok' => true,
@@ -144,23 +235,15 @@ try {
         if ($id === null) {
             jsonResponse(400, [
                 'ok' => false,
-                'error' => 'Informe um id válido na query string (?id=...).',
+                'error' => 'Parâmetro id inválido.',
             ]);
         }
 
         $input = readJsonOrFormInput();
+        $increment = isset($input['increment']) ? strtolower(trim((string) $input['increment'])) : '';
 
-        // Registrar vitória ou derrota no banco
-        if (($input['action'] ?? '') === 'record_result') {
-            $result = (string) ($input['result'] ?? '');
-            if ($result !== 'win' && $result !== 'loss') {
-                jsonResponse(422, [
-                    'ok' => false,
-                    'error' => 'O campo result deve ser "win" ou "loss".',
-                ]);
-            }
-
-            $column = $result === 'win' ? 'wins' : 'losses';
+        if ($increment === 'win' || $increment === 'loss') {
+            $column = $increment === 'win' ? 'wins' : 'losses';
             $stmt = $pdo->prepare(
                 "UPDATE players SET {$column} = {$column} + 1 WHERE id = :id RETURNING id, nickname, email, wins, losses, created_at"
             );
@@ -170,7 +253,7 @@ try {
             if (!$updated) {
                 jsonResponse(404, [
                     'ok' => false,
-                    'error' => 'Jogador não encontrado para atualizar placar.',
+                    'error' => 'Jogador não encontrado.',
                 ]);
             }
 
@@ -186,7 +269,7 @@ try {
         if (array_key_exists('nickname', $input)) {
             $nickname = trim((string) $input['nickname']);
             if ($nickname === '') {
-                jsonResponse(400, [
+                jsonResponse(422, [
                     'ok' => false,
                     'error' => 'O campo nickname não pode ser vazio.',
                 ]);
@@ -197,7 +280,7 @@ try {
 
         if (array_key_exists('email', $input)) {
             $email = strtolower(trim((string) $input['email']));
-            if ($email === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
                 jsonResponse(422, [
                     'ok' => false,
                     'error' => 'Informe um e-mail válido.',
@@ -207,10 +290,22 @@ try {
             $params[':email'] = $email;
         }
 
+        if (!empty($input['password'])) {
+            $newPassword = (string) $input['password'];
+            if (mb_strlen($newPassword) < 6) {
+                jsonResponse(422, [
+                    'ok' => false,
+                    'error' => 'A nova senha deve ter pelo menos 6 caracteres.',
+                ]);
+            }
+            $fields[] = 'password_hash = :password_hash';
+            $params[':password_hash'] = password_hash($newPassword, PASSWORD_DEFAULT);
+        }
+
         if (empty($fields)) {
             jsonResponse(400, [
                 'ok' => false,
-                'error' => 'Envie ao menos nickname ou email para atualizar.',
+                'error' => 'Nenhum campo válido enviado para atualização.',
             ]);
         }
 
@@ -225,7 +320,7 @@ try {
         if (!$updated) {
             jsonResponse(404, [
                 'ok' => false,
-                'error' => 'Jogador não encontrado para atualização.',
+                'error' => 'Jogador não encontrado.',
             ]);
         }
 
@@ -240,7 +335,7 @@ try {
         if ($id === null) {
             jsonResponse(400, [
                 'ok' => false,
-                'error' => 'Informe um id válido na query string (?id=...).',
+                'error' => 'Parâmetro id inválido.',
             ]);
         }
 
@@ -251,8 +346,12 @@ try {
         if (!$deleted) {
             jsonResponse(404, [
                 'ok' => false,
-                'error' => 'Jogador não encontrado para remoção.',
+                'error' => 'Jogador não encontrado.',
             ]);
+        }
+
+        if (isset($_SESSION['player_id']) && (int) $_SESSION['player_id'] === $id) {
+            $_SESSION = [];
         }
 
         jsonResponse(200, [
@@ -265,21 +364,9 @@ try {
         'ok' => false,
         'error' => 'Método não permitido.',
     ]);
-} catch (PDOException $e) {
-    if ($e->getCode() === '23505') {
-        jsonResponse(409, [
-            'ok' => false,
-            'error' => 'Já existe um jogador com esse dado único (ex.: email ou nickname).',
-        ]);
-    }
-
-    jsonResponse(500, [
-        'ok' => false,
-        'error' => 'Erro interno no banco de dados.',
-    ]);
 } catch (Throwable $e) {
     jsonResponse(500, [
         'ok' => false,
-        'error' => $e->getMessage(),
+        'error' => 'Erro interno no servidor.',
     ]);
 }

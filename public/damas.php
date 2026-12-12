@@ -823,18 +823,26 @@
   <!-- MODAL DE LOGIN / PERFIL -->
   <div id="loginModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="loginTitle">
     <div class="modal-card">
-      <h2 class="modal-title" id="loginTitle">Entrar no GameHub</h2>
-      <p class="modal-desc">
-        Informe seu nickname e e-mail para identificar seu perfil e acompanhar suas vitórias e derrotas.
+      <h2 class="modal-title" id="loginTitle">Conta do Jogador</h2>
+      <p class="modal-desc" id="loginDesc">
+        Entre com seu e-mail e senha ou mude para Criar Conta para cadastrar um novo jogador.
       </p>
+      <div style="display:flex;gap:8px;margin-bottom:14px;">
+        <button type="button" class="primary" id="tabLoginModeBtn" style="flex:1;padding:8px 12px;">Entrar</button>
+        <button type="button" class="ghost" id="tabRegisterModeBtn" style="flex:1;padding:8px 12px;">Criar Conta</button>
+      </div>
       <form id="loginForm">
-        <div class="field">
+        <div class="field" id="nicknameFieldGroup" style="display:none;">
           <label for="loginNickname">Nickname</label>
-          <input id="loginNickname" type="text" required placeholder="Ex.: edson_damas" />
+          <input id="loginNickname" type="text" placeholder="Ex.: edson_damas" />
         </div>
         <div class="field">
           <label for="loginEmail">E-mail</label>
           <input id="loginEmail" type="email" required placeholder="voce@exemplo.com" />
+        </div>
+        <div class="field">
+          <label for="loginPassword">Senha</label>
+          <input id="loginPassword" type="password" required minlength="6" placeholder="Mínimo de 6 caracteres" />
         </div>
         <div class="field">
           <label for="loginAvatarUrl">Foto do Perfil (URL da imagem)</label>
@@ -1004,40 +1012,114 @@
       loginModal.classList.add("hidden");
     });
 
+    let authMode = "login";
+    const tabLoginModeBtn = document.getElementById("tabLoginModeBtn");
+    const tabRegisterModeBtn = document.getElementById("tabRegisterModeBtn");
+    const nicknameFieldGroup = document.getElementById("nicknameFieldGroup");
+    const loginPasswordInput = document.getElementById("loginPassword");
+    const loginSubmitBtn = loginForm.querySelector("button[type=\"submit\"]");
+    const loginDescEl = document.getElementById("loginDesc");
+
+    function setAuthMode(mode) {
+      authMode = mode === "register" ? "register" : "login";
+      const isRegister = authMode === "register";
+      if (nicknameFieldGroup) nicknameFieldGroup.style.display = isRegister ? "" : "none";
+      if (loginNickname) loginNickname.required = isRegister;
+      if (tabLoginModeBtn) {
+        tabLoginModeBtn.className = isRegister ? "ghost" : "primary";
+      }
+      if (tabRegisterModeBtn) {
+        tabRegisterModeBtn.className = isRegister ? "primary" : "ghost";
+      }
+      if (loginSubmitBtn) {
+        loginSubmitBtn.textContent = isRegister ? "Criar Conta" : "Entrar";
+      }
+      if (loginDescEl) {
+        loginDescEl.textContent = isRegister
+          ? "Crie uma nova conta com nickname, e-mail e senha."
+          : "Entre com o e-mail e a senha da sua conta existente.";
+      }
+    }
+
+    if (tabLoginModeBtn) {
+      tabLoginModeBtn.addEventListener("click", () => setAuthMode("login"));
+    }
+    if (tabRegisterModeBtn) {
+      tabRegisterModeBtn.addEventListener("click", () => setAuthMode("register"));
+    }
+    setAuthMode("login");
+
+    function readAvatarFileAsDataUrl(file) {
+      return new Promise((resolve) => {
+        if (!file) return resolve("");
+        const reader = new FileReader();
+        reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+        reader.onerror = () => resolve("");
+        reader.readAsDataURL(file);
+      });
+    }
+
     loginForm.addEventListener("submit", async (e) => {
       e.preventDefault();
-      const nick = loginNickname.value.trim();
-      const mail = loginEmail.value.trim();
-      if (!nick || !mail) return;
+      const nick = loginNickname ? loginNickname.value.trim() : "";
+      const mail = loginEmail ? loginEmail.value.trim() : "";
+      const pass = loginPasswordInput ? loginPasswordInput.value : "";
 
-      const submitBtn = loginForm.querySelector("button[type=\"submit\"]");
-      if (submitBtn) submitBtn.disabled = true;
+      if (!mail || !pass) return;
+      if (authMode === "register" && !nick) {
+        alert("Informe um nickname para criar a conta.");
+        return;
+      }
+
+      if (loginSubmitBtn) loginSubmitBtn.disabled = true;
 
       try {
+        const payload = authMode === "register"
+          ? { action: "register", nickname: nick, email: mail, password: pass }
+          : { action: "login", email: mail, password: pass };
+
         const res = await fetch(API_PLAYERS_URL, {
           method: "POST",
+          credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ nickname: nick, email: mail })
+          body: JSON.stringify(payload)
         });
         const json = await res.json();
         if (!res.ok || !json.ok || !json.data) {
-          alert(json.error || "Não foi possível salvar o perfil no banco.");
+          alert(json.error || "Não foi possível autenticar sua conta.");
           return;
         }
 
+        const fileInput = document.getElementById("loginAvatarFile");
+        const urlInput = document.getElementById("loginAvatarUrl");
+        const onlyNickCheckbox = document.getElementById("onlyNickPhotoCheck");
+        let avatarVal = profile.avatar || "";
+        if (fileInput && fileInput.files && fileInput.files[0]) {
+          avatarVal = await readAvatarFileAsDataUrl(fileInput.files[0]);
+        } else if (urlInput && urlInput.value.trim()) {
+          avatarVal = urlInput.value.trim();
+        }
+
         profile = {
+          ...profile,
           id: Number(json.data.id),
           nickname: json.data.nickname,
           email: json.data.email,
           wins: Number(json.data.wins ?? 0),
-          losses: Number(json.data.losses ?? 0)
+          losses: Number(json.data.losses ?? 0),
+          avatar: avatarVal,
+          onlyNickPhoto: onlyNickCheckbox ? Boolean(onlyNickCheckbox.checked) : Boolean(profile.onlyNickPhoto)
         };
         saveProfile(profile);
+        if (typeof renderProfileHUD === "function") {
+          renderProfileHUD();
+        }
+        if (loginPasswordInput) loginPasswordInput.value = "";
         loginModal.classList.add("hidden");
       } catch (_) {
         alert("Erro de rede ao conectar com api/players.php.");
       } finally {
-        if (submitBtn) submitBtn.disabled = false;
+        if (loginSubmitBtn) loginSubmitBtn.disabled = false;
       }
     });
 
