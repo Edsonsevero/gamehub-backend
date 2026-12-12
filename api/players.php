@@ -50,7 +50,7 @@ try {
             }
 
             $stmt = $pdo->prepare(
-                'SELECT id, nickname, email, created_at FROM players WHERE id = :id'
+                'SELECT id, nickname, email, wins, losses, created_at FROM players WHERE id = :id'
             );
             $stmt->execute([':id' => $id]);
             $player = $stmt->fetch();
@@ -69,7 +69,7 @@ try {
         }
 
         $stmt = $pdo->query(
-            'SELECT id, nickname, email, created_at FROM players ORDER BY id DESC'
+            'SELECT id, nickname, email, wins, losses, created_at FROM players ORDER BY id DESC'
         );
         $players = $stmt->fetchAll();
 
@@ -82,7 +82,7 @@ try {
     if ($method === 'POST') {
         $input = readJsonOrFormInput();
         $nickname = trim((string) ($input['nickname'] ?? ''));
-        $email = trim((string) ($input['email'] ?? ''));
+        $email = strtolower(trim((string) ($input['email'] ?? '')));
 
         if ($nickname === '' || $email === '') {
             jsonResponse(400, [
@@ -98,8 +98,32 @@ try {
             ]);
         }
 
+        // Se já existe jogador com esse e-mail, faz login/atualiza nickname e retorna perfil completo
+        $findStmt = $pdo->prepare(
+            'SELECT id, nickname, email, wins, losses, created_at FROM players WHERE LOWER(email) = :email'
+        );
+        $findStmt->execute([':email' => $email]);
+        $existing = $findStmt->fetch();
+
+        if ($existing) {
+            $updStmt = $pdo->prepare(
+                'UPDATE players SET nickname = :nickname WHERE id = :id RETURNING id, nickname, email, wins, losses, created_at'
+            );
+            $updStmt->execute([
+                ':nickname' => $nickname,
+                ':id' => $existing['id'],
+            ]);
+            $loggedPlayer = $updStmt->fetch();
+
+            jsonResponse(200, [
+                'ok' => true,
+                'logged_in' => true,
+                'data' => $loggedPlayer,
+            ]);
+        }
+
         $stmt = $pdo->prepare(
-            'INSERT INTO players (nickname, email) VALUES (:nickname, :email) RETURNING id, nickname, email, created_at'
+            'INSERT INTO players (nickname, email) VALUES (:nickname, :email) RETURNING id, nickname, email, wins, losses, created_at'
         );
         $stmt->execute([
             ':nickname' => $nickname,
@@ -110,6 +134,7 @@ try {
 
         jsonResponse(201, [
             'ok' => true,
+            'logged_in' => true,
             'data' => $created,
         ]);
     }
@@ -124,6 +149,37 @@ try {
         }
 
         $input = readJsonOrFormInput();
+
+        // Registrar vitória ou derrota no banco
+        if (($input['action'] ?? '') === 'record_result') {
+            $result = (string) ($input['result'] ?? '');
+            if ($result !== 'win' && $result !== 'loss') {
+                jsonResponse(422, [
+                    'ok' => false,
+                    'error' => 'O campo result deve ser "win" ou "loss".',
+                ]);
+            }
+
+            $column = $result === 'win' ? 'wins' : 'losses';
+            $stmt = $pdo->prepare(
+                "UPDATE players SET {$column} = {$column} + 1 WHERE id = :id RETURNING id, nickname, email, wins, losses, created_at"
+            );
+            $stmt->execute([':id' => $id]);
+            $updated = $stmt->fetch();
+
+            if (!$updated) {
+                jsonResponse(404, [
+                    'ok' => false,
+                    'error' => 'Jogador não encontrado para atualizar placar.',
+                ]);
+            }
+
+            jsonResponse(200, [
+                'ok' => true,
+                'data' => $updated,
+            ]);
+        }
+
         $fields = [];
         $params = [':id' => $id];
 
@@ -140,7 +196,7 @@ try {
         }
 
         if (array_key_exists('email', $input)) {
-            $email = trim((string) $input['email']);
+            $email = strtolower(trim((string) $input['email']));
             if ($email === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
                 jsonResponse(422, [
                     'ok' => false,
@@ -159,7 +215,7 @@ try {
         }
 
         $sql = sprintf(
-            'UPDATE players SET %s WHERE id = :id RETURNING id, nickname, email, created_at',
+            'UPDATE players SET %s WHERE id = :id RETURNING id, nickname, email, wins, losses, created_at',
             implode(', ', $fields)
         );
         $stmt = $pdo->prepare($sql);
