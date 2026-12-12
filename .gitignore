@@ -155,3 +155,9 @@ vite.config.ts.timestamp-*
 .nx/cache
 .nx/workspace-data
 .nx/migrate-runs
+
+# Variáveis de ambiente locais e arquivos temporários
+.env
+.env.*
+!.env.example
+*.log
